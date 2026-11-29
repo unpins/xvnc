@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- `vncpasswd`, on every platform, to make the password files `VncAuth` login
+  reads (`-PasswordFile`). The README pointed to it, but it was not shipped.
+- `x0vncserver` on Linux, to share an X display that is already running over
+  VNC.
+
+### Changed
+
+- The binary is now `xvnc`, holding all of its programs. A bare `xvnc` runs the
+  server as before; on Linux `unpin install` also creates `Xvnc`, and on macOS
+  and Windows `Xvnc` already reaches `xvnc`.
+
 ### Fixed
 
 - On macOS and Windows, TrueType and OpenType fonts in a directory added with
