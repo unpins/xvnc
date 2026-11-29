@@ -1,35 +1,26 @@
-# Linux (static-musl) Xvnc server derivation: TigerVNC trimmed to the Xvnc DDX
-# only (no fltk viewer, PAM, wayland, h264, nls), built static, with the
-# in-process xkbcomp blob + the VFS reader (vfs.c/miniz via `ld --wrap`) linked
-# in. It does NOT embed the xkb/font data or strip itself — the flake delegates
-# that to nix-lib's unpinEmbedWrap via runtimeEmbed (one self-EOF ZIP appended
-# after the framework's strip), exactly like the zsh/vim/xvfb ports.
+# Linux (static-musl) derivation: TigerVNC trimmed to Xvnc, vncpasswd and
+# x0vncserver (no fltk viewer, PAM, wayland, h264, nls), built static, with the
+# in-process xkbcomp blob + the VFS reader (vfs.c/miniz) linked into Xvnc. It
+# does NOT fold, embed or strip — the engine folds the three programs into one
+# binary from their link sidecars and embeds the data and man pages.
 #
 # TigerVNC is a two-stage build: CMake builds common/ (rfb/rdr/core/network/
-# unixcommon C++ libs), then nixpkgs' postBuild overlays the xorg-server source,
-# patches it (unix/xserver21.patch), autoreconf + ./configure + make → the
-# hw/vnc/Xvnc DDX. We fully replace that postBuild to repoint paths at /zip, patch
-# RunXkbComp to compile in-process, and link the VFS objects + --wrap.
+# unixcommon C++ libs) plus vncpasswd and x0vncserver, then nixpkgs' postBuild
+# overlays the xorg-server source, patches it (unix/xserver21.patch),
+# autoreconf + ./configure + make → the hw/vnc/Xvnc DDX. We fully replace that
+# postBuild to repoint paths at /zip, patch RunXkbComp to compile in-process,
+# and bind the server's file I/O to the VFS.
 #
 # `static` is a target static-musl pkg set (native or cross) with staticFixes;
 # `pkgs` is the build-host-aware nixpkgs (build-host tools via pkgs.buildPackages);
-# `xkbcompObj` is the matching linux-xkbcomp.nix blob.
-{ ulib, static, pkgs, xkbcompObj }:
+# `xkbcompObj` is the matching linux-xkbcomp.nix blob; `man` the curated pages.
+{ ulib, static, pkgs, xkbcompObj, man }:
 let
   bpkgs = pkgs.buildPackages;
 
-  # 32-bit musl is _REDIR_TIME64: <sys/stat.h> asm-labels stat/lstat to
-  # __stat_time64/__lstat_time64, so the server's stat() references THOSE and a
-  # plain --wrap=stat never fires. Miss the pair and a stat() on a /zip path
-  # reaches the real filesystem on i686/armv7l only, while the 64-bit targets
-  # stay green. vim and gvim have carried it from the start; xvnc, like xvfb,
-  # did not. Latent (measured on the xvfb twin: server startup and a client
-  # font-list on i686 + armv7l make zero /zip syscalls) — this closes the
-  # divergence, it does not fix a live failure.
-  is32 = static.stdenv.hostPlatform.is32bit;
-  time64Def = pkgs.lib.optionalString is32 " -DUNPIN_WRAP_TIME64";
-  time64Wrap = pkgs.lib.optionalString is32
-    " --wrap=__stat_time64 --wrap=__lstat_time64";
+  # The file ops the VFS fronts, renamed in the IR (ulib.vfsBindFns). An
+  # `ld --wrap` would bind the whole link, which the fold does not replay.
+  vfsSyms = [ "open" "stat" "lstat" "access" "fopen" "opendir" "readdir" "closedir" ];
 
   drop = names: inputs: builtins.filter
     (x: !(builtins.elem (x.pname or x.name or "") names)) inputs;
@@ -70,7 +61,9 @@ in
   cmakeFlags = (o.cmakeFlags or []) ++ [
     "-DBUILD_VIEWER=0" "-DENABLE_NLS=0" "-DENABLE_H264=0"
   ];
-  patches = (o.patches or [ ]) ++ [ ./patches/tigervnc-xvnc-only.patch ];
+  patches = (o.patches or [ ]) ++ [
+    ./patches/tigervnc-xvnc-only.patch ./patches/tigervnc-x0vncserver.patch
+  ];
   postPatch = (o.postPatch or "") + ''
     cp ${./UnixPasswordValidator-stub.cxx} common/rfb/UnixPasswordValidator.cxx
   '';
@@ -78,8 +71,7 @@ in
   #   - paths repointed to the embedded /zip VFS
   #   - RunXkbComp patched to compile in-process
   #   - --disable-glx (GL stack dropped)
-  #   - VFS objects + --wrap added to NIX_LDFLAGS AFTER ./configure (its cc-link
-  #     probes would otherwise link vfs.o / hit undefined __wrap_*).
+  #   - the server's file I/O renamed to the VFS shims in the IR, then relinked
   postBuild = ''
     # -DNDEBUG: miniz's MZ_ASSERT is plain assert(), and clang keeps its __FILE__
     # cstring — the vfsCore store path — in .rodata, where it survives strip as a
@@ -87,11 +79,33 @@ in
     # without NDEBUG until the engine put Linux on clang; darwin has carried the
     # flag from the start for exactly this reason.
     vfsdir=$NIX_BUILD_TOP/vfsobj; mkdir -p $vfsdir
-    $CC -O2 -DNDEBUG -DMINIZ_USE_ZSTD -DUNPIN_VFS_SELF -DUNPIN_VFS_DIRS${time64Def} \
+    $CC -O2 -DNDEBUG -DMINIZ_USE_ZSTD -DUNPIN_VFS_SELF -DUNPIN_VFS_DIRS -DUNPIN_VFS_NOWRAP \
       -I${ulib.vfsCore} -c ${ulib.vfsCore}/vfs.c -o $vfsdir/vfs.o
     $CC -O2 -DNDEBUG -DMINIZ_USE_ZSTD -I${ulib.vfsCore} -c ${ulib.vfsCore}/miniz.c -o $vfsdir/miniz.o
     $CC -O2 -DNDEBUG -DMINIZ_USE_ZSTD -DUNPIN_ZSTD_VENDORED -I${ulib.vfsCore} \
       -c ${ulib.vfsCore}/unpin_zstd.c -o $vfsdir/unpin_zstd.o
+
+    MT=${ulib.unpinToolchain pkgs.stdenv.buildPlatform.system}/bin/llvm
+    ${ulib.vfsBindFns { syms = vfsSyms; }}
+    ${ulib.vfsBindArchiveFns}
+    # Not a warning: an input that is not bitcode renames nothing, and the
+    # server then reads the real filesystem for /zip and finds no keymaps.
+    bcrewriteAll() { # $1 = archive
+      local n; n=$($MT ar t "$1" | wc -l)
+      [ "$n" -gt 0 ] || { echo "FATAL: $1 is empty" >&2; exit 1; }
+      local d; d=$(mktemp -d); ( cd "$d" && $MT ar x "$(readlink -f "$1")" )
+      for m in "$d"/*; do isbc "$m" || { echo "FATAL: $1: $(basename "$m") is not bitcode" >&2; exit 1; }; done
+      rm -rf "$d"; bcrewriteArchive "$1"
+    }
+    # The fonts and the keymap compiler read /zip from their own code: a private
+    # renamed copy of libXfont2, and of the xkbcomp blob.
+    cp ${static.libxfont_2}/lib/libXfont2.a $vfsdir/libXfont2_vfs.a
+    chmod +w $vfsdir/libXfont2_vfs.a
+    bcrewriteAll $vfsdir/libXfont2_vfs.a
+    cp ${xkbcompObj}/xkbcomp_localized.o $vfsdir/xkbcomp_vfs.o
+    chmod +w $vfsdir/xkbcomp_vfs.o
+    isbc $vfsdir/xkbcomp_vfs.o || { echo "FATAL: xkbcomp blob is not bitcode" >&2; exit 1; }
+    bcrewrite $vfsdir/xkbcomp_vfs.o
 
     export NIX_CFLAGS_COMPILE="$NIX_CFLAGS_COMPILE -Wno-error=int-to-pointer-cast -Wno-error=pointer-to-int-cast"
     export CXXFLAGS="$CXXFLAGS -fpermissive"
@@ -127,60 +141,56 @@ in
         --with-xkb-output=/tmp \
         --with-default-font-path=/zip/fonts/misc
 
-    export NIX_LDFLAGS="$NIX_LDFLAGS \
-      --wrap=open --wrap=stat --wrap=lstat --wrap=access \
-      --wrap=fopen --wrap=opendir --wrap=readdir --wrap=closedir${time64Wrap} \
-      $vfsdir/vfs.o $vfsdir/miniz.o $vfsdir/unpin_zstd.o \
-      ${xkbcompObj}/xkbcomp_localized.o"
+    # On Xvnc's own link line, not NIX_LDFLAGS: the fold reads each program's
+    # inputs from the line its link was given, and nothing else links these.
+    # The renamed libXfont2 comes first, so it wins over the store -lXfont2.
+    xvncld="\$(LD_EXPORT_SYMBOLS_FLAG) $vfsdir/libXfont2_vfs.a $vfsdir/vfs.o \
+      $vfsdir/miniz.o $vfsdir/unpin_zstd.o $vfsdir/xkbcomp_vfs.o"
+    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES \
+      Xvnc_LDFLAGS="$xvncld"
 
-    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES
+    echo "=== renaming the server's file I/O (IR), relinking Xvnc ==="
+    find . -name '*.a' -print | while read -r a; do bcrewriteArchive "$a"; done
+    for ob in $(find hw/vnc -name '*.o'); do isbc "$ob" && bcrewrite "$ob"; done
+    rm -f hw/vnc/Xvnc
+    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -C hw/vnc Xvnc_LDFLAGS="$xvncld"
+
+    nmout="$($MT nm hw/vnc/Xvnc)"
+    for sym in unpinvfs_open unpin_xkbcomp_main; do
+      grep -qw "$sym" <<<"$nmout" || { echo "FATAL: $sym not in Xvnc" >&2; exit 1; }
+    done
     popd
   '';
 
   buildInputs = drop junk (o.buildInputs or [])
     ++ [ static.libtasn1 static.libidn2 static.libunistring static.gmp ];
   propagatedBuildInputs = drop junk (o.propagatedBuildInputs or []);
-  # Static gnutls's full transitive tail after -lgnutls (appended, not
-  # force-linked, so the bare CMake compiler probe ignores them).
+  # Static gnutls's full transitive tail after -lgnutls, and libX11's (xcb) and
+  # libXrandr's for x0vncserver — appended, not force-linked, so the bare CMake
+  # compiler probe ignores them.
   env = (o.env or {}) // {
     NIX_LDFLAGS = (o.env.NIX_LDFLAGS or "")
-      + " -ltasn1 -lidn2 -lunistring -lhogweed -lnettle -lgmp";
+      + " -ltasn1 -lidn2 -lunistring -lhogweed -lnettle -lgmp"
+      + " -lXrender -lxcb -lXau -lXdmcp";
   };
 
-  # Keep the upstream binary name `Xvnc` (catalog policy: binaries keep their
-  # upstream name). unpinEmbedWrap embeds into it after strip.
-  # The catalog gate locates result/bin/<package-name> == result/bin/xvnc, so add
-  # a lowercase compat symlink → the upstream binary; `readlink -f` resolves it
-  # for verify/smoke/stage and no rename touches the real binary.
+  # The programs under their build-tree names (the fold reads their link
+  # sidecars, not these files) and one man page per announced name.
   installPhase = ''
     runHook preInstall
     install -Dm755 unix/xserver/hw/vnc/Xvnc $out/bin/Xvnc
-    ln -s Xvnc $out/bin/xvnc
+    install -Dm755 unix/vncpasswd/vncpasswd $out/bin/vncpasswd
+    install -Dm755 unix/x0vncserver/x0vncserver $out/bin/x0vncserver
+    mkdir -p $out/share
+    cp -r ${man}/share/man $out/share/
+    chmod -R u+w $out/share
     runHook postInstall
   '';
   postInstall = "";
 
   meta = (o.meta or {}) // { platforms = pkgs.lib.platforms.all; };
 
-  # Scrub the unused gnutls store ref + assert a single ELF binary. Runs after the
-  # framework strip and BEFORE unpinEmbedWrap appends the data/man ZIP.
   postFixup = (o.postFixup or "") + ''
-    bin=$out/bin/Xvnc
     rm -rf $out/nix-support
-    # gnutls bakes ${"\${gnutls.out}"}/etc/gnutls/config + share/locale — unused
-    # here (VNC TLS uses user x509 certs, no NLS), so scrub the foreign ref.
-    ${bpkgs.removeReferencesTo}/bin/remove-references-to -t ${static.gnutls.out} "$bin"
-
-    # The VFS objects + --wrap flags ride on the GLOBAL NIX_LDFLAGS, so they apply
-    # to every link. That is only sound while Xvnc is the SOLE linked executable.
-    # Assert it (the xvnc symlink is -type l, not counted).
-    elfbins=""
-    for f in $(find "$out" -type f); do
-      file -b "$f" | grep -q "ELF.*executable" && elfbins="$elfbins $f"
-    done
-    if [ "$(echo $elfbins | wc -w)" != 1 ]; then
-      echo "FATAL: expected exactly 1 ELF executable in \$out, got:$elfbins" >&2
-      exit 1
-    fi
   '';
 })

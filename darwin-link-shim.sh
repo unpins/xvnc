@@ -7,7 +7,7 @@
 #      LD_NO_UNDEFINED_FLAG=-Wl,-z,defs). clang forwards them to ld64, which
 #      errors "unknown option: -z".
 #
-#  (2) When the output is Xvnc, prepend -Wl,-force_load on librfb.a. ld64 walks
+#  (2) When the output is Xvnc, prepend -force_load on librfb.a. ld64 walks
 #      a static archive in a single pass with no implicit --start-group, so
 #      SSecurityPlain/SSecurityRSAAES (which reference
 #      UnixPasswordValidator::displayName) fail to resolve it if the defining
@@ -99,6 +99,10 @@ for a in "$@"; do
   args+=("$a")
 done
 
+# -force_load as the clang driver flag, path in its own word: the engine's link
+# capture reads an archive from a word ending in `.a`, and a `-Wl,` word would
+# hand it the flag as a path.
+#
 # Drop every plain occurrence of an archive we are about to -force_load: the
 # forced load pulls a superset of what the on-demand scan would, so leaving the
 # plain one in only gives ld64.lld a second definition of every member.
@@ -126,12 +130,12 @@ drop_lib() {     # $1 = library base name, e.g. Xfont2 -> -lXfont2 and libXfont2
 extra=()
 if (( is_xvnc )) && [[ -n "${UNPIN_RFB_A:-}" && -e "${UNPIN_RFB_A:-/nonexistent}" ]]; then
   drop_plain "$UNPIN_RFB_A"
-  extra=(-Wl,-force_load,"$UNPIN_RFB_A")
+  extra=(-force_load "$UNPIN_RFB_A")
 fi
 if (( is_xvnc )) && [[ -n "${UNPIN_XFONT2_VFS_A:-}" && -e "${UNPIN_XFONT2_VFS_A:-/nonexistent}" ]]; then
   drop_plain "$UNPIN_XFONT2_VFS_A"
   drop_lib Xfont2
-  extra+=(-Wl,-force_load,"$UNPIN_XFONT2_VFS_A")
+  extra+=(-force_load "$UNPIN_XFONT2_VFS_A")
 fi
 # (5) static GNU libiconv.a dead-last, so libunistring's _libiconv* refs resolve.
 # Explicit archive path (not -liconv): the only static libiconv with these GNU

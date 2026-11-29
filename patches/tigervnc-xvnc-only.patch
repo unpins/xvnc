@@ -1,8 +1,10 @@
-Build only Xvnc and the libraries it links.
+Build only the shipped programs (Xvnc, vncpasswd) and the libraries they
+link.
 
 PAM becomes optional (a PAM-free UnixPasswordValidator replaces the real
-one), and the tests and the unix/ programs other than Xvnc are not built:
-vncserver needs PAM, x0vncserver/vncconfig/tx are X clients.
+one), and the tests and the other unix/ programs are not built: vncserver
+needs PAM, vncconfig is an X client. vncpasswd links tx without using it,
+which would drag the X client libraries into every target.
 
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
@@ -26,21 +28,27 @@ vncserver needs PAM, x0vncserver/vncconfig/tx are X clients.
  if(BUILD_VIEWER)
 --- a/unix/CMakeLists.txt
 +++ b/unix/CMakeLists.txt
-@@ -2,12 +2,12 @@
+@@ -2,12 +2,8 @@
    message(FATAL_ERROR "cmake must be invoked with the top level directory")
  endif()
  
 -add_subdirectory(tx)
-+# unpins: dropped
  add_subdirectory(common)
 -add_subdirectory(vncconfig)
--add_subdirectory(vncpasswd)
+ add_subdirectory(vncpasswd)
 -add_subdirectory(vncserver)
 -add_subdirectory(x0vncserver)
-+# unpins: dropped
-+# unpins: dropped
-+# unpins: dropped
-+# unpins: dropped
  
  if (ENABLE_WAYLAND)
    add_subdirectory(w0vncserver)
+--- a/unix/vncpasswd/CMakeLists.txt
++++ b/unix/vncpasswd/CMakeLists.txt
+@@ -2,7 +2,7 @@
+   vncpasswd.cxx)
+ 
+ target_include_directories(vncpasswd PUBLIC ${CMAKE_SOURCE_DIR}/common)
+-target_link_libraries(vncpasswd core tx rfb)
++target_link_libraries(vncpasswd core rfb)
+ 
+ if(PWQUALITY_FOUND)
+   target_include_directories(vncpasswd SYSTEM PRIVATE ${PWQUALITY_INCLUDE_DIRS})

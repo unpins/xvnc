@@ -10,12 +10,15 @@
 #   * TLS ON: link the slimmed cosmo gnutls (.a) + its tail (tasn1/hogweed/nettle/
 #     gmp; NO idn2/unistring — dropped from the cosmo gnutls in the flake overlay).
 #
-# Self-contained embed (zipos /zip + the gate symlink), like the xvfb cosmo port;
-# the framework adds man via withMan --carry on top.
+# One binary, two programs: Xvnc and vncpasswd, behind the shared dispatcher
+# rendered from the flake's `winTable`, linked into the Xvnc link.
+#
+# Self-contained embed (zipos /zip), like the xvfb cosmo port; the framework
+# adds man and the program list on top.
 #
 # `cosmoPkgs` is the framework's pkgsCross.cosmo with the xvnc cosmo leaf fixes
 # layered on; `xkbcompObj` is the matching cosmo/xkbcomp.nix blob.
-{ cosmoPkgs, nixpkgs, xkbcompObj }:
+{ cosmoPkgs, nixpkgs, xkbcompObj, winTable }:
 let
   c = cosmoPkgs;
   np = nixpkgs.legacyPackages."x86_64-linux";
@@ -183,7 +186,26 @@ in
       -L${c.bzip2.out}/lib -lbz2 -L${np.lib.getLib c.brotli}/lib -lbrotlidec -lbrotlicommon \
       ${xkbcompObj}/xkbcomp_localized.o"
 
-    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES
+    # The dispatcher and vncpasswd ride Xvnc's own link, ahead of its archives
+    # (vncpasswd needs librfb and libcore from there); each program's `main`
+    # takes the name the dispatcher calls.
+    mc=$source_top/multicall; mkdir -p $mc
+    ( cd $source_top
+${winTable.emit { }}
+      $CC -O2 -c -o multicall/dispatcher.o multicall/dispatcher.c
+      # flags.make is shell-quoted (the build timestamp define has a space).
+      f=unix/vncpasswd/CMakeFiles/vncpasswd.dir/flags.make
+      eval "\$CXX $(sed -n 's/^CXX_\(DEFINES\|INCLUDES\|FLAGS\) = //p' $f | tr '\n' ' ')" \
+        -Dmain=vncpasswd_cxx_main -Dprog=vncpasswd_prog \
+        -c unix/vncpasswd/vncpasswd.cxx -o multicall/vncpasswd.o
+      # C++ mangles the renamed main; the dispatcher calls a C symbol.
+      printf '%s\n' 'int vncpasswd_cxx_main(int, char **);' \
+        'extern "C" int vncpasswd_main(int c, char **v, char **) { return vncpasswd_cxx_main(c, v); }' \
+        > multicall/vncpasswd_entry.cc
+      $CXX -O2 -c multicall/vncpasswd_entry.cc -o multicall/vncpasswd_entry.o )
+    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES \
+      Xvnc_CPPFLAGS='$(AM_CPPFLAGS) -Dmain=xvnc_main' \
+      Xvnc_LDFLAGS="\$(LD_EXPORT_SYMBOLS_FLAG) $mc/dispatcher.o $mc/vncpasswd.o $mc/vncpasswd_entry.o"
 
     # TigerVNC reports protocol and auth errors with C++ exceptions. A gap in
     # the unwind table left every one of them uncatchable on Windows, so a
@@ -198,20 +220,20 @@ in
   ] ++ xLibs;
   propagatedBuildInputs = drop baseJunk (o.propagatedBuildInputs or []);
 
-  # Keep the upstream binary name `Xvnc` (catalog policy). apelinkHook (preFixup)
-  # turns bin/Xvnc → bin/Xvnc.exe; embed /zip AFTER, in postFixup.
+  # apelinkHook (preFixup) turns bin/xvnc → bin/xvnc.exe; embed /zip AFTER, in
+  # postFixup.
   installPhase = ''
     runHook preInstall
-    install -Dm755 unix/xserver/hw/vnc/Xvnc $out/bin/Xvnc
+    install -Dm755 unix/xserver/hw/vnc/Xvnc $out/bin/xvnc
     runHook postInstall
   '';
   postInstall = "";
 
   dontStrip = true;
   postFixup = (o.postFixup or "") + ''
-    bin=$out/bin/Xvnc.exe
-    [ -f "$bin" ] || bin=$out/bin/Xvnc
-    [ -f "$bin" ] || { echo "FATAL: Xvnc(.exe) not found (apelink failed?)" >&2; exit 1; }
+    bin=$out/bin/xvnc.exe
+    [ -f "$bin" ] || bin=$out/bin/xvnc
+    [ -f "$bin" ] || { echo "FATAL: xvnc(.exe) not found (apelink failed?)" >&2; exit 1; }
     rm -rf $out/nix-support
 
     # gnutls bakes ${"\${gnutls.out}"}/etc/gnutls/config into libgnutls (system
@@ -239,13 +261,6 @@ in
     ( cd $stage && find xkb fonts -print | LC_ALL=C sort | zip -q -9 -X "$bin" -@ )
     echo "embedded /zip xkb + fonts; $(basename "$bin") now $(stat -c %s "$bin") bytes"
 
-    # The real binary keeps its UPSTREAM name `Xvnc(.exe)`. The catalog gate
-    # locates result/bin/<package-name> == result/bin/xvnc, so add a lowercase
-    # compat symlink → the upstream-named binary. ${"\${target#Xvnc}"} carries the
-    # .exe (or empty) suffix.
-    target=$(basename "$bin")
-    ln -s "$target" "$out/bin/xvnc''${target#Xvnc}"
-    echo "added gate compat symlink xvnc''${target#Xvnc} -> $target"
   '';
 
   meta = (o.meta or {}) // { platforms = np.lib.platforms.all; };

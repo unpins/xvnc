@@ -9,23 +9,22 @@
   inputs.unpins-lib.url = "github:unpins/nix-lib";
   inputs.nixpkgs.follows = "unpins-lib/nixpkgs";
 
-  # Xvnc (the TigerVNC X server) as a single self-contained binary — TigerVNC
-  # trimmed to the Xvnc DDX, the whole client-side xkbcomp compiled in-process
-  # (every RMLVO keymap), the xkeyboard-config tree + core bitmap fonts embedded
-  # in the binary's EOF ZIP and served by the unpin-vfs, no /nix/store closure.
+  # Xvnc (the TigerVNC X server) plus vncpasswd (and x0vncserver on Linux) as
+  # one self-contained binary — TigerVNC trimmed to those programs, the whole
+  # client-side xkbcomp compiled in-process (every RMLVO keymap), the
+  # xkeyboard-config tree + core bitmap fonts embedded in the binary's EOF ZIP
+  # and served by the unpin-vfs, no /nix/store closure.
   #
-  # Three structurally different platform paths feed one mkStandaloneFlake:
-  #   - Linux (static-musl, every arch): VFS via `ld --wrap`; see linux.nix.
-  #   - macOS (Mach-O, libSystem-only): no --wrap → llvm-objcopy --redefine-sym +
-  #     an autotools relink against a dynamic-base build with pkgsStatic libs and
-  #     a libSystem-only gate; see darwin.nix.
+  # Three structurally different platform paths:
+  #   - Linux (static-musl, every arch): see linux.nix.
+  #   - macOS (Mach-O, libSystem-only): an autotools relink against a
+  #     dynamic-base build with pkgsStatic libs; see darwin.nix.
   #   - Windows (Cosmopolitan APE → PE): cosmo's native zipos VFS; see cosmo/.
-  # The xkb tree + core fonts are embedded by nix-lib's unpinEmbedWrap
-  # (runtimeEmbed.native + runtimeStage) on Linux/macOS, and by cosmo's own zipos zip on Windows.
-  #
-  # Catalog naming policy: the shipped binary KEEPS its upstream name `Xvnc`
-  # (binName = "Xvnc"); each module adds a lowercase `xvnc` compat symlink so the
-  # action-build gate (result/bin/<package-name>) resolves it. No binary rename.
+  # On Linux and macOS the VFS binds by IR rename and the engine folds the
+  # programs into one binary named `xvnc`; Windows folds them in cosmo/ from
+  # `winTable`. The upstream `Xvnc` name stays reachable: an alias on Linux,
+  # and the case-insensitive filesystems of macOS and Windows resolve it to
+  # `xvnc` on their own.
   outputs = { self, unpins-lib, nixpkgs }:
     let
       ulib = unpins-lib.lib;
@@ -36,37 +35,49 @@
       # pure data; identical bytes either way.
       dataPkgs = nixpkgs.legacyPackages."x86_64-linux";
 
-      # Curated man tree: ONLY Xvnc.1 (decompressed). The autotools xserver build
-      # doesn't leave a harvestable Xvnc.1 in share/man, and nixpkgs' tigervnc man
-      # output carries pages for every tool we dropped (vncviewer/vncpasswd/…). Pin
-      # the one page we ship; used as manRoot for Linux/macOS (runtimeEmbed) and
-      # winManRoot for Windows, so all three embed exactly Xvnc.1.
+      # Curated man tree: one page per announced name. The autotools xserver
+      # build leaves no harvestable Xvnc.1 in share/man, so every page comes
+      # from nixpkgs' tigervnc (arch-independent text, a substitutable
+      # x86_64-linux download), minus the programs we do not ship.
       #
-      # The page content is arch-independent (read from the x86_64-linux tigervnc as
-      # a substitutable download), but the *runCommand itself* must run on the build
-      # host: pinning it to x86_64-linux made it unbuildable on the aarch64 CI runner
-      # (which builds the aarch64-linux native + armv7l-linux cross targets) →
-      # "platform mismatch". Parameterize over the per-target pkgs and emit it via
-      # buildPackages.runCommand so its `system` always tracks the build platform.
-      manSrc = "${dataPkgs.tigervnc.man or dataPkgs.tigervnc}/share/man/man1/Xvnc.1.gz";
+      # The server is announced as `xvnc` everywhere and also as `Xvnc` on
+      # Linux, so it gets both pages there and only `xvnc.1` elsewhere. Two
+      # names differing only in case cannot share a directory on the macOS
+      # store volume, which folds case: writing `xvnc.1` next to `Xvnc.1`
+      # overwrites it. That is also why the upstream spelling is a Linux-only
+      # alias — on macOS and Windows `Xvnc` already resolves to `xvnc`.
       #
-      # ONE page, under the upstream name only. The lowercase `xvnc` compat
-      # symlink is what the payload announces, so it wants a page too — but it
-      # cannot have its own: the macOS store volume FOLDS CASE, and a
-      # `.so man1/Xvnc.1` stub written next to `Xvnc.1` does not sit beside it,
-      # it OVERWRITES it. Probed on the builder: after writing `Xvnc.1` then
-      # `xvnc.1`, the directory holds a single entry, still spelled `Xvnc.1`,
-      # carrying the STUB — the real page destroyed, and the stub's `.so` then
-      # a symlink to itself. That is what the embed's dangling-link guard
-      # caught in CI. The name is declared covered by `manPage` below instead;
-      # any two announced names differing only in case are in this class.
-      mkCuratedMan = pkgs: pkgs.buildPackages.runCommand "xvnc-man" { } ''
-        mkdir -p $out/share/man/man1
-        gzip -dc ${manSrc} > $out/share/man/man1/Xvnc.1
-      '';
-      # Windows always cross-builds on x86_64-linux, so its winManRoot can use the
-      # x86_64-linux executor directly.
-      curatedMan = mkCuratedMan dataPkgs;
+      # buildPackages.runCommand: the tree must build on the build host, or
+      # the aarch64 CI runner (aarch64-linux native + armv7l cross) hits a
+      # platform mismatch.
+      manSrc = "${dataPkgs.tigervnc.man or dataPkgs.tigervnc}/share/man/man1";
+      mkCuratedMan = { pkgs, isLinux ? pkgs.stdenv.hostPlatform.isLinux }:
+        pkgs.buildPackages.runCommand "xvnc-man" { } (''
+          d=$out/share/man/man1; mkdir -p $d
+          gzip -dc ${manSrc}/Xvnc.1.gz > $d/xvnc.1
+          gzip -dc ${manSrc}/vncpasswd.1.gz > $d/vncpasswd.1
+        '' + lib.optionalString isLinux ''
+          cp $d/xvnc.1 $d/Xvnc.1
+          gzip -dc ${manSrc}/x0vncserver.1.gz > $d/x0vncserver.1
+        '');
+      # Windows always cross-builds on x86_64-linux.
+      winMan = mkCuratedMan { pkgs = dataPkgs; isLinux = false; };
+
+      # The programs of the one binary. x0vncserver shares an existing X
+      # display, so it is an X client: Linux only, where the X client
+      # libraries link static.
+      programs = [
+        { name = "xvnc"; linkName = "Xvnc";
+          aliases = [ { name = "Xvnc"; supportedTarget = p: p.isLinux; } ]; }
+        { name = "vncpasswd"; }
+        { name = "x0vncserver"; supportedTarget = p: p.isLinux; }
+      ];
+      # What the Windows .exe dispatches (cosmo/default.nix renders its
+      # dispatcher from this, and CI reads it as the windows declaration).
+      winTable = ulib.multicallTable {
+        name = "xvnc";
+        applets = [ { name = "xvnc"; } { name = "vncpasswd"; } ];
+      };
 
       # pkgsStatic leaf fixes: libxcvt hardcodes a shared object that can't link
       # the static-only crt; libfontenc bakes its encodingsdir as an embedded
@@ -190,37 +201,36 @@
           });
       };
 
-      # The xkb tree + core fonts, staged at the embedded ZIP root for the
-      # unpin-vfs self-EOF reader. Shared by the Linux + macOS runtimeEmbed wraps
-      # (Windows embeds the same trees via cosmo's zipos in cosmo/).
-      runtimeStage = ''
-        mkdir -p "$__unpin_stage/xkb" "$__unpin_stage/fonts/misc"
+      # The xkb tree + core fonts, at the root of the embedded ZIP the unpin-vfs
+      # reads on Linux and macOS (Windows embeds the same trees via cosmo's
+      # zipos in cosmo/). The fold merges it into the one binary it links.
+      runtimeData = pkgs: pkgs.buildPackages.runCommand "xvnc-data" { } ''
+        mkdir -p $out/xkb $out/fonts/misc
         # -aL: deref the rules/{xorg,xorg.lst,xorg.xml} -> base* symlinks so the ZIP
         # is symlink-free; the dupes are byte-identical → the shared zstd dict
         # erases them.
-        cp -aL ${dataPkgs.xkeyboard_config}/share/X11/xkb/. "$__unpin_stage/xkb/"
+        cp -aL ${dataPkgs.xkeyboard_config}/share/X11/xkb/. $out/xkb/
 
-        cp ${dataPkgs.xorg.fontmiscmisc}/share/fonts/X11/misc/*.pcf.gz "$__unpin_stage/fonts/misc/"
-        cp ${dataPkgs.xorg.fontcursormisc}/share/fonts/X11/misc/*.pcf.gz "$__unpin_stage/fonts/misc/"
+        cp ${dataPkgs.xorg.fontmiscmisc}/share/fonts/X11/misc/*.pcf.gz $out/fonts/misc/
+        cp ${dataPkgs.xorg.fontcursormisc}/share/fonts/X11/misc/*.pcf.gz $out/fonts/misc/
         { n1=$(sed -n 1p ${dataPkgs.xorg.fontmiscmisc}/share/fonts/X11/misc/fonts.dir)
           n2=$(sed -n 1p ${dataPkgs.xorg.fontcursormisc}/share/fonts/X11/misc/fonts.dir)
           echo $((n1 + n2))
           tail -n +2 ${dataPkgs.xorg.fontmiscmisc}/share/fonts/X11/misc/fonts.dir
           tail -n +2 ${dataPkgs.xorg.fontcursormisc}/share/fonts/X11/misc/fonts.dir
-        } > "$__unpin_stage/fonts/misc/fonts.dir"
-        cp ${dataPkgs.xorg.fontalias}/share/fonts/X11/misc/fonts.alias \
-           "$__unpin_stage/fonts/misc/fonts.alias"
-        chmod -R u+w "$__unpin_stage"
+        } > $out/fonts/misc/fonts.dir
+        cp ${dataPkgs.xorg.fontalias}/share/fonts/X11/misc/fonts.alias $out/fonts/misc/fonts.alias
       '';
 
       # The bare server derivation for a target pkg set: Linux static-musl or the
-      # macOS dynamic-base build (branch on the platform). Does NOT embed data or
-      # strip — runtimeEmbed (below) does that uniformly.
+      # macOS dynamic-base build (branch on the platform). It builds the programs
+      # and installs their man pages; the engine folds them into one binary and
+      # embeds the data, the pages and the program list.
       buildServer = pkgs0:
-        let pkgs = allowUnsup pkgs0; in
+        let pkgs = allowUnsup pkgs0; man = mkCuratedMan { inherit pkgs; }; in
         if pkgs.stdenv.hostPlatform.isDarwin then
           let xk = import ./darwin-xkbcomp.nix { inherit pkgs; };
-          in import ./darwin.nix { inherit ulib pkgs; xkbcompObj = xk; }
+          in import ./darwin.nix { inherit ulib pkgs man; xkbcompObj = xk; }
         else
           let
             static = (ulib.enginePkgsStaticFor {
@@ -228,61 +238,48 @@
               toolchain = ulib.unpinToolchain pkgs.stdenv.buildPlatform.system;
             }).extend staticFixes;
             xk = import ./linux-xkbcomp.nix { inherit ulib static pkgs; };
-          in import ./linux.nix { inherit ulib static pkgs; xkbcompObj = xk; };
-
-      # mkStandaloneFlake `build`: the PRISTINE server (no embed). The xkb/font
-      # runtime tree + the curated Xvnc man page are embedded once, post-build, via
-      # runtimeEmbed.native → unpinEmbedWrap (one self-EOF ZIP, the single embed
-      # path), into the upstream-named `Xvnc` binary (binName; the module already
-      # added the lowercase `xvnc` gate symlink). Windows is cosmo which embeds
-      # xkb/fonts via its own zipos in-build, so only man is added there (the
-      # framework default, sourced from winManRoot = curatedMan).
-      build = pkgs: buildServer pkgs;
-      runtimeEmbed.native = pkgs: base: {
-        man = true;
-        manRoot = "${mkCuratedMan pkgs}";
-        inherit runtimeStage;
-      };
+          in import ./linux.nix { inherit ulib static pkgs man; xkbcompObj = xk; };
 
       # Windows: the cosmo cross set with the xvnc leaf fixes layered on, feeding
-      # the cosmo Xvnc module (its own zipos embed for xkb/fonts + the gate symlink;
-      # the framework then carries that tail-ZIP and adds man via withMan --carry).
+      # the cosmo module (its own dispatcher from winTable, its own zipos embed
+      # for xkb/fonts; the framework then carries that tail-ZIP and adds man and
+      # the program list).
       windowsBuild = wpkgs:
         let
           c = wpkgs.pkgsCross.cosmo.extend xvncCosmoFixes;
           xk = import ./cosmo/xkbcomp.nix { cosmoPkgs = c; };
-        in import ./cosmo/default.nix { cosmoPkgs = c; inherit nixpkgs; xkbcompObj = xk; };
+        in import ./cosmo/default.nix { cosmoPkgs = c; inherit nixpkgs winTable; xkbcompObj = xk; };
     in
     unpins-lib.lib.mkStandaloneFlake {
       inherit self;
       name = "xvnc";
-      # The binary keeps its upstream name `Xvnc`; binName feeds the man-embed
-      # primary + apps.default.program. The gate finds result/bin/xvnc via the
-      # lowercase compat symlink each module installs.
-      binName = "Xvnc";
       # nixpkgs attr for the man graft (windows winManGraft) / optimize overlay.
-      # The build is bespoke, so GC is off. Man is the curated Xvnc.1 on every
-      # target (manRoot above, winManRoot below).
+      # The build is bespoke, so GC is off.
       pkgsAttr = "tigervnc";
       license = "GPL-2.0-or-later";
       optimize = { gc = false; };
-      # The xserver bakes `$out/lib/xorg/protocol.txt` into the binary, but this
-      # build installs only bin/ — the path never exists. Harmless as a
-      # self-reference in the pristine base; once unpinEmbedWrap copies the binary
-      # into its own output it becomes a real dependency on the base. Scrub it.
-      removeReferences = [ "xvnc" ];
-      # Windows embeds the same curated single page (else the nixpkgs tigervnc man
-      # graft would carry every dropped tool's page).
-      winManRoot = curatedMan;
-      # `Xvnc.1` documents the server under both of its names — the upstream
-      # `Xvnc` and the lowercase compat symlink we add for the action-build
-      # gate. Declared rather than duplicated, because on macOS the duplicate
-      # cannot exist (see mkCuratedMan).
-      manPage = "Xvnc";
+      engine = "unpin-llvm";
+      multicall = {
+        inherit programs;
+        windowsTable = winTable;
+        requires.cxx = true;
+        # macOS: gnutls' trust store, and HarfBuzz's CoreText face loader.
+        requires.frameworks = [ "CoreFoundation" "Security" "CoreText" "CoreGraphics" ];
+        runtimeDataRoot = runtimeData;
+        # Dead baked store paths: the xserver's `$out/lib/xorg/protocol.txt`
+        # (this build installs no lib/), gnutls' system priority file and
+        # locale dir (VNC TLS uses the user's x509 files; no NLS), and libX11's
+        # locale/XErrorDB dirs, which x0vncserver does without.
+        removeReferences = [ "xvnc" "gnutls" "libx11" ];
+      };
+      # The .exe dispatches winTable; say so in the payload too.
+      runtimeEmbed.windows = _: _: { aliases = winTable.announced; };
+      winManRoot = winMan;
 
-      inherit build windowsBuild runtimeEmbed;
+      build = buildServer;
+      inherit windowsBuild;
 
-      # Xvnc is a server; `-version` prints its TigerVNC banner and exits 0.
+      # A bare `xvnc` is the server; `-version` prints its TigerVNC banner.
       smoke = [ "-version" ];
       smokePattern = "TigerVNC";
     };

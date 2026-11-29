@@ -1,5 +1,5 @@
-# Darwin (macOS) Xvnc server derivation — self-contained, libSystem-only Mach-O
-# with the in-process xkbcomp + the /zip VFS linked in. Merges the autotools link
+# Darwin (macOS) derivation of Xvnc and vncpasswd — libSystem-only Mach-O,
+# with the in-process xkbcomp + the /zip VFS linked into Xvnc. Merges the autotools link
 # path (link shim, gnutls static tail, unix/ forcing, libSystem-only gate) with
 # the VFS-localization technique from the shipped xvfb darwin port (vfs.c, with
 # no `ld --wrap`: macOS has none). The COMPILER is the engine
@@ -18,15 +18,16 @@
 # shim's -force_load (order-independent, ld64 first-wins) so its /zip-routed font
 # reads beat the store -lXfont2.
 #
-# Like linux.nix this produces ONLY the server drv (no data embed / no manual
-# strip) — the flake delegates the /zip embed to unpinEmbedWrap (one self-EOF ZIP
-# appended after the framework's strip; the bytes lie beyond codesign's codeLimit,
+# Like linux.nix this does NOT fold, embed or strip: the engine folds the
+# programs into one binary from their link sidecars, and embeds the /zip data
+# and man pages after the strip (the bytes lie beyond codesign's codeLimit,
 # matching the zsh/vim darwin ports).
 #
 # `pkgs` is the native OR cross darwin pkg set the framework passes; `xkbcompObj`
-# is the matching darwin-xkbcomp.nix blob. nativeBuildInputs list entries
-# auto-splice to the build host; script `${…}` interpolations use buildPackages.
-{ ulib, pkgs, xkbcompObj }:
+# is the matching darwin-xkbcomp.nix blob; `man` the curated pages.
+# nativeBuildInputs list entries auto-splice to the build host; script `${…}`
+# interpolations use buildPackages.
+{ ulib, pkgs, xkbcompObj, man }:
 let
   # gmp without its hand-written x86_64 assembly.
   #
@@ -109,9 +110,10 @@ let
   libxfont2 = static.libxfont_2;
   # freetype2.pc and what it requires; glib.pc's sysprof-capture and pcre2
   # are not propagated by nixpkgs, and zlib's .pc lives in share/.
-  ftPcPath = with pkgs.lib; concatMapStringsSep ":" (p: "${getDev p}/lib/pkgconfig:${getDev p}/share/pkgconfig") (with static; [
+  ftPkgs = with static; [
     freetype harfbuzz graphite2 glib libsysprof-capture pcre2 zlib bzip2 libpng brotli
-  ]);
+  ];
+  ftPcPath = with pkgs.lib; concatMapStringsSep ":" (p: "${getDev p}/lib/pkgconfig:${getDev p}/share/pkgconfig") ftPkgs;
   # The dynamic darwin set with the linked libs swapped to their pkgsStatic .a
   # variants (so tigervnc + the autotools xserver fold them static).
   opkgs = pkgs.extend (self: super: {
@@ -181,6 +183,9 @@ in
     llvm-objcopy --redefine-syms=${redefMap} $vfsdir/libXfont2_vfs.a
     cp ${xkbcompObj}/xkbcomp_localized.o $vfsdir/blob_vfs.o
     llvm-objcopy --redefine-syms=${redefMap} $vfsdir/blob_vfs.o
+    # In an archive: the fold's `ld -r` reads its objects as ELF or bitcode,
+    # and native archive members are what it carries aside instead.
+    llvm-ar rcs $vfsdir/libxkbblob_vfs.a $vfsdir/blob_vfs.o
 
     ###### link shim in front of clang++ ######
     export UNPIN_REAL_CXX="$CXX"
@@ -278,20 +283,19 @@ in
       -ltasn1 -lidn2 -lunistring -lhogweed -lnettle -lgmp \
       $ftLibs \
       -framework CoreFoundation -framework Security $ftFws"
-    # The OBJECT paths go through NIX_CFLAGS_LINK, not NIX_LDFLAGS: the cc
-    # wrapper `-Wl,`-prefixes every NIX_LDFLAGS token that does not start with
-    # `-L/`, and the engine clang hands `-Wl,<path>` to ld64.lld whole —
-    # "cannot open …/-Wl,/nix/store/…/vfs.o". It is added raw here, and still
-    # reaches BOTH links, which is what the first one needs: the patched
-    # RunXkbComp references _unpin_xkbcomp_main (blob) and the blob references
-    # _unpinvfs_* (vfs.o).
-    export NIX_CFLAGS_LINK="''${NIX_CFLAGS_LINK:-} \
-      $vfsdir/vfs.o $vfsdir/miniz.o $vfsdir/unpin_zstd.o $vfsdir/blob_vfs.o"
+    # The objects ride Xvnc's own link line, not NIX_LDFLAGS (the cc wrapper
+    # `-Wl,`-prefixes those, and ld64.lld then opens "-Wl,/nix/store/…/vfs.o")
+    # nor NIX_CFLAGS_LINK (the fold reads each program's inputs from the words
+    # its link was given). Both links need them: the patched RunXkbComp
+    # references _unpin_xkbcomp_main (blob) and the blob _unpinvfs_* (vfs.o).
+    xvncld="\$(LD_EXPORT_SYMBOLS_FLAG) $vfsdir/vfs.o $vfsdir/miniz.o \
+      $vfsdir/unpin_zstd.o $vfsdir/libxkbblob_vfs.a"
 
     # First link: Xvnc builds with the blob+vfs present (so RunXkbComp resolves),
     # but the server's OWN archives still call the REAL libc I/O (not yet
     # redefined). Throwaway — we overwrite it after redefining those archives.
-    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES
+    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES \
+      Xvnc_LDFLAGS="$xvncld"
 
     ###### rename file I/O in the build-tree archives + DDX objects, relink ######
     # Bitcode, so `objcopy --redefine-syms` has no symtab to reach and reports
@@ -311,7 +315,8 @@ in
     echo "=== relinking Xvnc with VFS objects ==="
     # The Xvnc rule lives in hw/vnc/Makefile (the top dir only recurses), so relink
     # there. cwd is still unix/xserver → `pwd`/../.. = the CMake builddir.
-    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -C hw/vnc
+    make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -C hw/vnc \
+      Xvnc_LDFLAGS="$xvncld"
 
     ###### gates ######
     echo "=== dylibs used by hw/vnc/Xvnc ==="
@@ -346,30 +351,27 @@ in
     popd
   '';
 
-  # Keep the upstream binary name `Xvnc`; unpinEmbedWrap embeds into it after
-  # strip. Add the lowercase `xvnc` gate symlink.
+  # The programs under their build-tree names (the fold reads their link
+  # sidecars, not these files) and one man page per announced name.
   installPhase = ''
     runHook preInstall
     install -Dm755 unix/xserver/hw/vnc/Xvnc $out/bin/Xvnc
-    if [ -f unix/xserver/hw/vnc/Xvnc.1 ]; then
-      install -Dm644 unix/xserver/hw/vnc/Xvnc.1 $out/share/man/man1/Xvnc.1
-    fi
-    # macOS's default FS is CASE-INSENSITIVE, so `xvnc` already resolves to `Xvnc`
-    # (the gate's result/bin/xvnc lookup needs no symlink there) and `ln` would
-    # error "File exists". Only create it where the two names are distinct.
-    [ -e "$out/bin/xvnc" ] || ln -s Xvnc "$out/bin/xvnc"
+    install -Dm755 unix/vncpasswd/vncpasswd $out/bin/vncpasswd
+    mkdir -p $out/share
+    cp -r ${man}/share/man $out/share/
+    chmod -R u+w $out/share
     runHook postInstall
   '';
   postInstall = "";
 
-  # Let the framework strip + unpinEmbedWrap embed run (NO dontFixup). Scrub the
-  # unused gnutls store ref. No ELF-count assert here — the binary is Mach-O.
   postFixup = (o.postFixup or "") + ''
     rm -rf $out/nix-support
-    ${bpkgs.removeReferencesTo}/bin/remove-references-to -t ${gnutlsStatic.out} "$out/bin/Xvnc" || true
   '';
 
+  # FreeType's tail and libintl too, which nothing propagates: the fold links
+  # the archives of this list's closure.
   buildInputs = drop junk (o.buildInputs or [])
+    ++ ftPkgs ++ [ static.gettext ]
     ++ [ static.zlib static.libjpeg_turbo static.pixman gnutlsStatic
          nettleGmp libxfont2 static.libxau static.libxdmcp
          static.libfontenc ]
