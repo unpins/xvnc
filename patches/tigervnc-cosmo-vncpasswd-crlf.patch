@@ -1,0 +1,12 @@
+--- a/unix/vncpasswd/vncpasswd.cxx
++++ b/unix/vncpasswd/vncpasswd.cxx
+@@ -72,6 +72,9 @@
+   if (result) {
+     if (result[strlen(result)-1] == '\n')
+       result[strlen(result)-1] = 0;
++    // cmd's `echo pw|` ends the line with CRLF.
++    if (*result && result[strlen(result)-1] == '\r')
++      result[strlen(result)-1] = 0;
+     return buf;
+   }
+   return nullptr;

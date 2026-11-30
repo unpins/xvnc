@@ -21,10 +21,9 @@
   #     dynamic-base build with pkgsStatic libs; see darwin.nix.
   #   - Windows (Cosmopolitan APE → PE): cosmo's native zipos VFS; see cosmo/.
   # On Linux and macOS the VFS binds by IR rename and the engine folds the
-  # programs into one binary named `xvnc`; Windows folds them in cosmo/ from
-  # `winTable`. The upstream `Xvnc` name stays reachable: an alias on Linux,
-  # and the case-insensitive filesystems of macOS and Windows resolve it to
-  # `xvnc` on their own.
+  # programs into one binary; Windows folds them in cosmo/ from `winTable`.
+  # The binary keeps its upstream name `Xvnc` (binName); the framework adds
+  # the lowercase `xvnc` link CI looks for.
   outputs = { self, unpins-lib, nixpkgs }:
     let
       ulib = unpins-lib.lib;
@@ -35,17 +34,10 @@
       # pure data; identical bytes either way.
       dataPkgs = nixpkgs.legacyPackages."x86_64-linux";
 
-      # Curated man tree: one page per announced name. The autotools xserver
-      # build leaves no harvestable Xvnc.1 in share/man, so every page comes
-      # from nixpkgs' tigervnc (arch-independent text, a substitutable
-      # x86_64-linux download), minus the programs we do not ship.
-      #
-      # The server is announced as `xvnc` everywhere and also as `Xvnc` on
-      # Linux, so it gets both pages there and only `xvnc.1` elsewhere. Two
-      # names differing only in case cannot share a directory on the macOS
-      # store volume, which folds case: writing `xvnc.1` next to `Xvnc.1`
-      # overwrites it. That is also why the upstream spelling is a Linux-only
-      # alias — on macOS and Windows `Xvnc` already resolves to `xvnc`.
+      # Curated man tree: one page per program. The autotools xserver build
+      # leaves no harvestable Xvnc.1 in share/man, so every page comes from
+      # nixpkgs' tigervnc (arch-independent text, a substitutable x86_64-linux
+      # download), minus the programs we do not ship.
       #
       # buildPackages.runCommand: the tree must build on the build host, or
       # the aarch64 CI runner (aarch64-linux native + armv7l cross) hits a
@@ -54,10 +46,9 @@
       mkCuratedMan = { pkgs, isLinux ? pkgs.stdenv.hostPlatform.isLinux }:
         pkgs.buildPackages.runCommand "xvnc-man" { } (''
           d=$out/share/man/man1; mkdir -p $d
-          gzip -dc ${manSrc}/Xvnc.1.gz > $d/xvnc.1
+          gzip -dc ${manSrc}/Xvnc.1.gz > $d/Xvnc.1
           gzip -dc ${manSrc}/vncpasswd.1.gz > $d/vncpasswd.1
         '' + lib.optionalString isLinux ''
-          cp $d/xvnc.1 $d/Xvnc.1
           gzip -dc ${manSrc}/x0vncserver.1.gz > $d/x0vncserver.1
         '');
       # Windows always cross-builds on x86_64-linux.
@@ -67,16 +58,15 @@
       # display, so it is an X client: Linux only, where the X client
       # libraries link static.
       programs = [
-        { name = "xvnc"; linkName = "Xvnc";
-          aliases = [ { name = "Xvnc"; supportedTarget = p: p.isLinux; } ]; }
+        { name = "Xvnc"; }
         { name = "vncpasswd"; }
         { name = "x0vncserver"; supportedTarget = p: p.isLinux; }
       ];
       # What the Windows .exe dispatches (cosmo/default.nix renders its
       # dispatcher from this, and CI reads it as the windows declaration).
       winTable = ulib.multicallTable {
-        name = "xvnc";
-        applets = [ { name = "xvnc"; } { name = "vncpasswd"; } ];
+        name = "Xvnc";
+        applets = [ { name = "Xvnc"; } { name = "vncpasswd"; } ];
       };
 
       # pkgsStatic leaf fixes: libxcvt hardcodes a shared object that can't link
@@ -253,6 +243,7 @@
     unpins-lib.lib.mkStandaloneFlake {
       inherit self;
       name = "xvnc";
+      binName = "Xvnc";
       # nixpkgs attr for the man graft (windows winManGraft) / optimize overlay.
       # The build is bespoke, so GC is off.
       pkgsAttr = "tigervnc";
@@ -279,7 +270,7 @@
       build = buildServer;
       inherit windowsBuild;
 
-      # A bare `xvnc` is the server; `-version` prints its TigerVNC banner.
+      # A bare `Xvnc` is the server; `-version` prints its TigerVNC banner.
       smoke = [ "-version" ];
       smokePattern = "TigerVNC";
     };

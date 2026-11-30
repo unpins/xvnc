@@ -204,7 +204,7 @@ ${winTable.emit { }}
         > multicall/vncpasswd_entry.cc
       $CXX -O2 -c multicall/vncpasswd_entry.cc -o multicall/vncpasswd_entry.o )
     make TIGERVNC_SRC=$src TIGERVNC_BUILDDIR=`pwd`/../.. -j$NIX_BUILD_CORES \
-      Xvnc_CPPFLAGS='$(AM_CPPFLAGS) -Dmain=xvnc_main' \
+      Xvnc_CPPFLAGS='$(AM_CPPFLAGS) -Dmain=Xvnc_main' \
       Xvnc_LDFLAGS="\$(LD_EXPORT_SYMBOLS_FLAG) $mc/dispatcher.o $mc/vncpasswd.o $mc/vncpasswd_entry.o"
 
     # TigerVNC reports protocol and auth errors with C++ exceptions. A gap in
@@ -220,20 +220,20 @@ ${winTable.emit { }}
   ] ++ xLibs;
   propagatedBuildInputs = drop baseJunk (o.propagatedBuildInputs or []);
 
-  # apelinkHook (preFixup) turns bin/xvnc → bin/xvnc.exe; embed /zip AFTER, in
+  # apelinkHook (preFixup) turns bin/Xvnc → bin/Xvnc.exe; embed /zip AFTER, in
   # postFixup.
   installPhase = ''
     runHook preInstall
-    install -Dm755 unix/xserver/hw/vnc/Xvnc $out/bin/xvnc
+    install -Dm755 unix/xserver/hw/vnc/Xvnc $out/bin/Xvnc
     runHook postInstall
   '';
   postInstall = "";
 
   dontStrip = true;
   postFixup = (o.postFixup or "") + ''
-    bin=$out/bin/xvnc.exe
-    [ -f "$bin" ] || bin=$out/bin/xvnc
-    [ -f "$bin" ] || { echo "FATAL: xvnc(.exe) not found (apelink failed?)" >&2; exit 1; }
+    bin=$out/bin/Xvnc.exe
+    [ -f "$bin" ] || bin=$out/bin/Xvnc
+    [ -f "$bin" ] || { echo "FATAL: Xvnc(.exe) not found (apelink failed?)" >&2; exit 1; }
     rm -rf $out/nix-support
 
     # gnutls bakes ${"\${gnutls.out}"}/etc/gnutls/config into libgnutls (system
