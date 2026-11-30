@@ -93,6 +93,7 @@ in
   ];
   patches = (o.patches or [ ]) ++ [
     ../patches/tigervnc-xvnc-only.patch ../patches/tigervnc-cosmo-unix.patch
+    ../patches/tigervnc-cosmo-vncpasswd-crlf.patch
   ];
   postPatch = (o.postPatch or "") + ''
     cp ${../UnixPasswordValidator-stub.cxx} common/rfb/UnixPasswordValidator.cxx
