@@ -29,31 +29,8 @@
 # interpolations use buildPackages.
 { ulib, pkgs, xkbcompObj, man }:
 let
-  # gmp without its hand-written x86_64 assembly.
-  #
-  # The final link is ld64.lld now (Apple's ld64 is what this module used before
-  # the engine, and it is not on the engine's PATH). lld's Mach-O backend refuses
-  # the 1-byte BRANCH relocation gmp's asm carries — "BRANCH relocation has width
-  # 1 bytes, but must be 4 bytes at offset 15 of __TEXT,__text" in x86_64_add_n.o
-  # and its neighbours. Rebuilding gmp with the engine does NOT help: the same
-  # error then fires inside gmp's own build, so the relocation is what the source
-  # assembles to, not an artefact of which assembler ran.
-  #
-  # So the asm goes and gmp falls back to its portable C mpn. That is a REAL
-  # cost, not a no-op: gmp's bignum routines get slower, and gnutls reaches them
-  # through nettle/hogweed for the public-key half of the TLS handshake — so a
-  # VNC connection's setup pays it. Everything after the handshake is symmetric
-  # crypto and untouched, and the linux binaries keep the assembly (ELF ld.lld
-  # takes the same relocation without complaint).
-  # `--enable-fat` has to go with it: fat means "pick the mpn routines for this
-  # CPU at run time", which is a thing only the assembly implementations do, and
-  # gmp's configure refuses the pair outright ("when doing a fat build,
-  # disabling assembly will not work").
-  gmpNoAsm = static.gmp.overrideAttrs (o: {
-    configureFlags =
-      builtins.filter (f: f != "--enable-fat") (o.configureFlags or [ ])
-      ++ [ "--disable-assembly" ];
-  });
+  # x86_64 drops gmp's assembly: Mach-O lld rejects its rel8 branches.
+  gmp = ulib.nativeFixes.gmp static;
   static = pkgs.pkgsStatic.extend (final: super: {
     # libfontenc bakes its font/encodings dirs into the library as absolute paths,
     # and libXfont2 links it — so on darwin the shipped Xvnc carried a live store
@@ -98,9 +75,9 @@ let
   # hogweed is gmp-backed, so nettle has to see the same gmp that ends up on the
   # link — two gmps in one closure is the shape that resolves at link time and
   # surprises at run time.
-  nettleGmp = static.nettle.override { gmp = gmpNoAsm; };
+  nettleGmp = static.nettle.override { inherit gmp; };
   gnutlsStatic = (static.gnutls.override {
-    gmp = gmpNoAsm; nettle = nettleGmp;
+    inherit gmp; nettle = nettleGmp;
   }).overrideAttrs (o: {
     configureFlags = (o.configureFlags or []) ++ [ "--disable-nls" ];
   });
@@ -375,7 +352,7 @@ in
     ++ [ static.zlib static.libjpeg_turbo static.pixman gnutlsStatic
          nettleGmp libxfont2 static.libxau static.libxdmcp
          static.libfontenc ]
-    ++ [ static.libtasn1 static.libidn2 static.libunistring gmpNoAsm
+    ++ [ static.libtasn1 static.libidn2 static.libunistring gmp
          static.libiconvReal ]
     ++ (with opkgs.xorg; [
       xorgproto libX11 libxkbfile libXext libXfixes
