@@ -45,9 +45,8 @@ To install the programs onto your PATH:
 unpin install xvnc
 ```
 
-`unpin install xvnc` creates the `xvnc` and `vncpasswd` commands, plus `Xvnc`
-and `x0vncserver` on Linux. On macOS and Windows `Xvnc` reaches `xvnc` already,
-since their file names ignore case.
+`unpin install xvnc` creates the `Xvnc` and `vncpasswd` commands, plus
+`x0vncserver` on Linux.
 
 `-SecurityTypes None` lets anyone who can reach the VNC port use the desktop;
 `-localhost` accepts connections from this machine only. Password login
@@ -59,7 +58,7 @@ types reject every client.
 On Windows the server listens on TCP instead of a local socket, so display `:N`
 is port `6000+N` and X clients connect with `DISPLAY=127.0.0.1:1`.
 
-`unpin man xvnc xvnc` covers the VNC options (`-SecurityTypes`, `-rfbport`,
+`unpin man xvnc Xvnc` covers the VNC options (`-SecurityTypes`, `-rfbport`,
 `-PasswordFile`, …). The options every X server shares (`-listen`, `-fp`, `-ac`,
 …) are in upstream's
 [Xserver(1)](https://www.x.org/releases/current/doc/man/man1/Xserver.1.xhtml).
@@ -85,7 +84,7 @@ no `XKB`/keymap directory, no font path, no companion files to ship:
 
 ```bash
 nix build github:unpins/xvnc
-./result/bin/xvnc -version
+./result/bin/Xvnc -version
 ```
 
 Or run directly:
