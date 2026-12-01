@@ -113,8 +113,7 @@ The [Releases](https://github.com/unpins/xvnc/releases) page has standalone bina
   - **Linux** (every arch): TigerVNC trimmed to the shipped programs, XKB +
     fonts embedded.
   - **macOS**: every library, GnuTLS and `libc++` included, is built in.
-  - **Windows** via [Cosmopolitan](https://github.com/jart/cosmopolitan): the
-    same X server, with TLS. It listens on TCP by default and has no
+  - **Windows**: the same X server, with TLS. It listens on TCP by default and has no
     `MIT-SHM` (Windows has no System V shared memory).
 
 - **Headless.** The server renders to memory and needs no root, KMS, or DRM.
