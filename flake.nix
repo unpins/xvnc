@@ -69,29 +69,17 @@
         applets = [ { name = "Xvnc"; } { name = "vncpasswd"; } ];
       };
 
-      # pkgsStatic leaf fixes: libxcvt hardcodes a shared object that can't link
-      # the static-only crt; libfontenc bakes its encodingsdir as an embedded
+      # pkgsStatic leaf fixes: libxcvt hardcodes a shared object (nix-lib's
+      # fix); libfontenc bakes its encodingsdir as an embedded
       # /nix/store string → pin to /zip. riscv64 has no libjpeg-turbo SIMD impl but
       # simdcoverage.c still references the jsimd_can_* funcs → disable SIMD there.
       staticFixes = selfP: superP: {
-        libxcvt = superP.libxcvt.overrideAttrs (o: {
-          patches = (o.patches or [ ]) ++ [ ./patches/libxcvt-static-library.patch ];
-          mesonFlags = (o.mesonFlags or [ ]) ++ [ "-Ddefault_library=static" ];
-        });
+        libxcvt = ulib.nativeFixes.libxcvt superP;
         libfontenc = superP.libfontenc.overrideAttrs (o: {
           configureFlags = (o.configureFlags or [ ]) ++ [
             "--with-fontrootdir=/zip/fonts"
             "--with-encodingsdir=/zip/fonts/encodings"
           ];
-        });
-        # pixman's test/demo programs are not shipped, and `matrix-test` does its
-        # reference math in `__float128` — whose soft-float builtins compiler-rt
-        # cannot supply on i386 (they are gated on `__int128`, which 32-bit x86
-        # lacks; libgcc had its own). Under the engine the i686 link therefore
-        # fails on __divtf3/__floatditf/__trunctfxf2/…. The cosmo leaf fixes below
-        # already drop them for the same reason.
-        pixman = superP.pixman.overrideAttrs (o: {
-          mesonFlags = (o.mesonFlags or [ ]) ++ [ "-Dtests=disabled" "-Ddemos=disabled" ];
         });
       } // lib.optionalAttrs (superP.stdenv.hostPlatform.parsed.cpu.name == "riscv64") {
         libjpeg_turbo = superP.libjpeg_turbo.overrideAttrs (o: {
@@ -119,8 +107,8 @@
         } // lib.optionalAttrs (hp != bp) { crossSystem = { config = hp.config; }; });
 
       # Cosmo (Windows) leaf fixes — the X-stack chains that don't cross-build under
-      # cosmocc, plus the gnutls slim. libxcvt static; pixman drops the
-      # libpng/zlib-probing demos.
+      # cosmocc, plus the gnutls slim (libxcvt, pixman and brotli are nix-lib's
+      # cosmo fixes).
       xvncCosmoFixes = final: prev: {
         # freetype's postInstall wraps freetype-config around a pkg-config built
         # FOR cosmo, which does not build and which no shipped binary runs (the
@@ -147,21 +135,6 @@
         harfbuzz = final.freetype.unpinHarfbuzz;
         # nixpkgs' graphite2 takes freetype for an example program: a cycle now.
         graphite2 = ulib.nativeFixes.graphite2 prev;
-        # libXfont2 links its own lsfontdir against freetype2.pc without
-        # --static, so libbrotlidec.a arrives without libbrotlicommon.a.
-        libxfont_2 = prev.libxfont_2.overrideAttrs (o: {
-          env = (o.env or { }) // {
-            NIX_LDFLAGS = (o.env.NIX_LDFLAGS or "") + " -lbrotlicommon";
-          };
-        });
-        libxcvt = prev.libxcvt.overrideAttrs (o: {
-          patches = (o.patches or [ ]) ++ [ ./patches/libxcvt-static-library.patch ];
-        });
-        pixman = prev.pixman.overrideAttrs (o: {
-          mesonFlags = (o.mesonFlags or []) ++ [ "-Dtests=disabled" "-Ddemos=disabled" ];
-          buildInputs = builtins.filter
-            (x: builtins.match ".*libpng.*" (x.name or "") == null) (o.buildInputs or []);
-        });
         # libjpeg-turbo declares a `man` output but its CMake man install is skipped
         # under the cosmo cross → "failed to produce output path for output 'man'".
         libjpeg_turbo = prev.libjpeg_turbo.overrideAttrs (o: {
