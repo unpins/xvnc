@@ -59,7 +59,7 @@ in
   # header+m4 only (arch-independent) so the build-host pkg serves cross too.
   nativeBuildInputs = (o.nativeBuildInputs or []) ++ [ bpkgs.xtrans ];
   cmakeFlags = (o.cmakeFlags or []) ++ [
-    "-DBUILD_VIEWER=0" "-DENABLE_NLS=0" "-DENABLE_H264=0"
+    "-DBUILD_VIEWER=0" "-DENABLE_H264=0"
   ];
   patches = (o.patches or [ ]) ++ [
     ./patches/tigervnc-xvnc-only.patch ./patches/tigervnc-x0vncserver.patch

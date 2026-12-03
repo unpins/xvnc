@@ -142,7 +142,7 @@
         });
         # gnutls slimmed for cosmo: drop the optional features whose deps don't (yet)
         # build under cosmocc — TigerVNC's x509 TLS needs none of them.
-        #   gettext (--disable-nls), unbound (--disable-libdane), libidn2
+        #   gettext, unbound (--disable-libdane), libidn2
         #   (--without-idn), libunistring (--with-included-unistring), p11-kit
         #   (withP11-kit=false). Core x509 keeps nettle+gmp+libtasn1+zlib.
         gnutls =
@@ -153,7 +153,7 @@
           in
           (prev.gnutls.override { withP11-kit = false; }).overrideAttrs (o: {
             configureFlags = (o.configureFlags or []) ++ [
-              "--disable-nls" "--disable-libdane" "--without-idn"
+              "--disable-libdane" "--without-idn"
               "--with-included-unistring"
             ];
             # TigerVNC links only libgnutls.a, but nix builds the CLI tools too,

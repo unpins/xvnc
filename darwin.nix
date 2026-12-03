@@ -79,6 +79,7 @@ let
   gnutlsStatic = (static.gnutls.override {
     inherit gmp; nettle = nettleGmp;
   }).overrideAttrs (o: {
+    # pkgsStatic's stdenv, without nix-lib's set-wide NLS hook
     configureFlags = (o.configureFlags or []) ++ [ "--disable-nls" ];
   });
   # libXfont2 with its FreeType backend (scalable fonts from a -fp directory).
@@ -133,7 +134,7 @@ in
          pkgs.libtool pkgs.automake pkgs.autoconf pkgs.pkg-config
          pkgs.buildPackages.llvm ];
   cmakeFlags = (o.cmakeFlags or []) ++ [
-    "-DBUILD_VIEWER=0" "-DENABLE_NLS=0" "-DENABLE_H264=0"
+    "-DBUILD_VIEWER=0" "-DENABLE_H264=0"
   ];
   patches = (o.patches or [ ]) ++ [
     ./patches/tigervnc-xvnc-only.patch ./patches/tigervnc-darwin-unix.patch
