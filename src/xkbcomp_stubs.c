@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Stubs for the X11-client symbols xkbcomp references only on its display
  * input/output code paths (xkbcomp <display> ...). We compile xkbcomp as an
  * in-process library that only ever does file->file .xkm compilation, so these
