@@ -185,13 +185,21 @@
         cp ${dataPkgs.xorg.fontalias}/share/fonts/X11/misc/fonts.alias $out/fonts/misc/fonts.alias
       '';
 
+      # In the binary, but in no buildInputs: for the embedded license list.
+      withComponents = drv: drv.overrideAttrs (o: {
+        passthru = (o.passthru or { }) // {
+          unpinComponents = map (d: { inherit (d) pname version src; license = d.meta.license; })
+            (with dataPkgs; [ xorg-server xkbcomp xkeyboard-config font-misc-misc font-cursor-misc font-alias ]);
+        };
+      });
+
       # The bare server derivation for a target pkg set: Linux static-musl or the
       # macOS dynamic-base build (branch on the platform). It builds the programs
       # and installs their man pages; the engine folds them into one binary and
       # embeds the data, the pages and the program list.
       buildServer = pkgs0:
         let pkgs = allowUnsup pkgs0; man = mkCuratedMan { inherit pkgs; }; in
-        if pkgs.stdenv.hostPlatform.isDarwin then
+        withComponents (if pkgs.stdenv.hostPlatform.isDarwin then
           let xk = import ./darwin-xkbcomp.nix { inherit pkgs; };
           in import ./darwin.nix { inherit ulib pkgs man; xkbcompObj = xk; }
         else
@@ -201,7 +209,7 @@
               toolchain = ulib.unpinToolchain pkgs.stdenv.buildPlatform.system;
             }).extend staticFixes;
             xk = import ./linux-xkbcomp.nix { inherit ulib static pkgs; };
-          in import ./linux.nix { inherit ulib static pkgs man; xkbcompObj = xk; };
+          in import ./linux.nix { inherit ulib static pkgs man; xkbcompObj = xk; });
 
       # Windows: the cosmo cross set with the xvnc leaf fixes layered on, feeding
       # the cosmo module (its own dispatcher from winTable, its own zipos embed
@@ -211,7 +219,7 @@
         let
           c = wpkgs.pkgsCross.cosmo.extend xvncCosmoFixes;
           xk = import ./cosmo/xkbcomp.nix { cosmoPkgs = c; };
-        in import ./cosmo/default.nix { cosmoPkgs = c; inherit nixpkgs winTable; xkbcompObj = xk; };
+        in withComponents (import ./cosmo/default.nix { cosmoPkgs = c; inherit nixpkgs winTable; xkbcompObj = xk; });
     in
     unpins-lib.lib.mkStandaloneFlake {
       inherit self;
