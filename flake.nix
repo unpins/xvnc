@@ -186,10 +186,12 @@
       '';
 
       # In the binary, but in no buildInputs: for the embedded license list.
-      withComponents = drv: drv.overrideAttrs (o: {
+      # `ddxload`: the patch that the target applies to its copy of the xserver.
+      withComponents = ddxload: drv: drv.overrideAttrs (o: {
         passthru = (o.passthru or { }) // {
           unpinComponents = map (d: { inherit (d) pname version src; license = d.meta.license; })
-            (with dataPkgs; [ xorg-server xkbcomp xkeyboard-config font-misc-misc font-cursor-misc font-alias ]);
+            (with dataPkgs; [ xkbcomp xkeyboard-config font-misc-misc font-cursor-misc font-alias ])
+            ++ [ { inherit (dataPkgs.xorg-server) pname version src; license = dataPkgs.xorg-server.meta.license; patches = [ ddxload ]; } ];
         };
       });
 
@@ -199,7 +201,8 @@
       # embeds the data, the pages and the program list.
       buildServer = pkgs0:
         let pkgs = allowUnsup pkgs0; man = mkCuratedMan { inherit pkgs; }; in
-        withComponents (if pkgs.stdenv.hostPlatform.isDarwin then
+        withComponents (if pkgs.stdenv.hostPlatform.isDarwin then ./patches/xserver-ddxload-tmpfile.patch
+          else ./patches/xserver-ddxload-memfd.patch) (if pkgs.stdenv.hostPlatform.isDarwin then
           let xk = import ./darwin-xkbcomp.nix { inherit pkgs; };
           in import ./darwin.nix { inherit ulib pkgs man; xkbcompObj = xk; }
         else
@@ -219,7 +222,7 @@
         let
           c = wpkgs.pkgsCross.cosmo.extend xvncCosmoFixes;
           xk = import ./cosmo/xkbcomp.nix { cosmoPkgs = c; };
-        in withComponents (import ./cosmo/default.nix { cosmoPkgs = c; inherit nixpkgs winTable; xkbcompObj = xk; });
+        in withComponents ./patches/xserver-ddxload-tmpfile.patch (import ./cosmo/default.nix { cosmoPkgs = c; inherit nixpkgs winTable; xkbcompObj = xk; });
     in
     unpins-lib.lib.mkStandaloneFlake {
       inherit self;
